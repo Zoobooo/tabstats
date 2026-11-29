@@ -1671,8 +1671,25 @@ do
     -- filtering keeps the pixels sharp.
     local HEAD_TEXTURE_SIZE = 64
 
+    -- Starfish's own PNG decoder when it has one, the Lua one above otherwise.
+    local function decodeSkin(pngBytes)
+        local ok, rgba = pcall(function()
+            return starfish.encoding and starfish.encoding.decodePng and starfish.encoding.decodePng(pngBytes)
+        end)
+        if ok and type(rgba) == "string" and #pngBytes >= 24 then
+            local width, height = string.unpack(">I4I4", pngBytes, 17)
+            if width > 0 and #rgba == width * height * 4 then
+                return width, height, function(x, y)
+                    if x < 0 or x >= width or y < 0 or y >= height then return 0, 0, 0, 0 end
+                    return rgba:byte((y * width + x) * 4 + 1, (y * width + x) * 4 + 4)
+                end
+            end
+        end
+        return decodePng(pngBytes)
+    end
+
     local function headPixels(pngBytes)
-        local width, _, pixel = decodePng(pngBytes)
+        local width, _, pixel = decodeSkin(pngBytes)
         if not width then return nil end
         local scale = HEAD_TEXTURE_SIZE // 8
         local faceRows = {}
@@ -1742,15 +1759,41 @@ do
         return nil
     end
 
-    local heads = { textures = {}, pending = {}, requested = {} }
+    -- A head that fails (download, no answer, decode, texture) is tried again, a few times.
+    local heads = { textures = {}, pending = {}, requested = {}, attempts = {},
+                    RETRY_MS = 10000, ANSWER_MS = 15000, TRIES = 3 }
+
+    local function headFailed(url, why)
+        local tries = heads.attempts[url] or 1
+        if tries >= heads.TRIES then
+            starfish.log.warn("Head skin not loaded after " .. tries .. " tries (" .. why .. "): " .. url)
+            return
+        end
+        starfish.log.warn("Head skin failed (" .. why .. "), trying again in " .. heads.RETRY_MS // 1000 .. "s: " .. url)
+        starfish.timers.delay(heads.RETRY_MS, function()
+            heads.attempts[url] = tries + 1
+            heads.requested[url] = nil
+            pcall(starfish.overlay.invalidate)
+        end)
+    end
 
     local function requestHead(url)
         if heads.requested[url] then return end
-        heads.requested[url] = true
+        local request = {}
+        heads.requested[url] = request
+        heads.attempts[url] = heads.attempts[url] or 1
+        starfish.timers.delay(heads.ANSWER_MS, function()
+            if heads.requested[url] == request and not request.answered then
+                request.answered = true
+                headFailed(url, "no answer in " .. heads.ANSWER_MS // 1000 .. "s")
+            end
+        end)
         starfish.http.getBinary(url, function(res)
+            if request.answered or heads.requested[url] ~= request then return end
+            request.answered = true
             local bytes = res and res.binary
             if not res or not res.success or not bytes then
-                trace("skin download failed: " .. tostring(res and (res.error or res.status)))
+                headFailed(url, "download: " .. tostring(res and (res.error or res.status)))
                 return
             end
             local ok, pixels = pcall(headPixels, bytes)
@@ -1758,10 +1801,23 @@ do
                 heads.pending[url] = pixels
                 pcall(starfish.overlay.invalidate)
             else
-                trace("skin decode failed: " .. tostring(pixels))
+                headFailed(url, "decode: " .. tostring(pixels))
             end
         end)
     end
+
+    -- A new attach brings a new renderer, so the old textures are gone; heads that gave up
+    -- get new tries in every game.
+    starfish.events.on("session:attached", function()
+        heads.textures, heads.pending, heads.requested, heads.attempts = {}, {}, {}, {}
+    end)
+    starfish.events.on("session:join", function()
+        for url in pairs(heads.requested) do
+            if not heads.textures[url] and not heads.pending[url] then
+                heads.requested[url], heads.attempts[url] = nil, nil
+            end
+        end
+    end)
 
     function headTexture(url)
         if not url then return nil end
@@ -1776,7 +1832,7 @@ do
                 heads.textures[url] = id
                 return id
             end
-            trace("loadTexture failed: " .. tostring(id))
+            headFailed(url, "loadTexture: " .. tostring(id))
             return nil
         end
         requestHead(url)
