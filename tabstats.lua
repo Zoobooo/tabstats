@@ -80,12 +80,42 @@ local lastHeader = nil
 local warnedOverlap = false
 -- Chat warnings when stats or nick detection can't be trusted, once per cause per game.
 -- The API key warnings are said once per Starfish session (and again after the key changes).
-local notices = { shown = {}, SESSION = { badkey = true, nokey = true } }
+-- Starfish reloads plugins within a session (syncs, edits, Reload All), so the session's
+-- warnings are kept in a hidden setting with the session's start time: Unix time minus the
+-- monotonic clock, which is the same for every reload of one Starfish run.
+local notices = { shown = {}, SESSION = { badkey = true, nokey = true }, STORE = "notices.session", SAME_START_MS = 5000 }
+starfish.config.defaults({ [notices.STORE] = "" })
+
+function notices.sessionStart()
+    return starfish.time.now() - starfish.time.monotonic()
+end
+
+function notices.remember()
+    local causes = {}
+    for cause in pairs(notices.SESSION) do
+        if notices.shown[cause] then causes[#causes + 1] = cause end
+    end
+    table.sort(causes)
+    starfish.config.set(notices.STORE, math.floor(notices.sessionStart()) .. ":" .. table.concat(causes, ","))
+end
+
+function notices.restore()
+    local stored = starfish.config.get(notices.STORE, "")
+    local start, causes = tostring(stored or ""):match("^(%d+):(.*)$")
+    if not start or math.abs(tonumber(start) - notices.sessionStart()) > notices.SAME_START_MS then return end
+    for cause in causes:gmatch("[^,]+") do
+        if notices.SESSION[cause] then notices.shown[cause] = true end
+    end
+end
+
 function notices.warn(cause, message)
     if notices.shown[cause] then return end
     notices.shown[cause] = true
+    if notices.SESSION[cause] then notices.remember() end
     starfish.chat.warning("Tab Stats: " .. message)
 end
+
+notices.restore()
 local locationKnown = false
 local locationMode = nil
 local locationDuelsMode = nil
@@ -3016,6 +3046,7 @@ starfish.config.onChangeAny(function()
     if key ~= notices.lastKey then
         notices.lastKey = key
         notices.shown.badkey, notices.shown.nokey = nil, nil
+        notices.remember()
     end
     syncSchemaVisibility()
     dirty = true
