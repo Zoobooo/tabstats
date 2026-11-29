@@ -2777,6 +2777,8 @@ local function manage(name, uuid)
     -- In replays only the recorded entries (v2) are players; a viewer can have
     -- the same name and must not take their stats.
     if replay.on and tostring(uuid):sub(15, 15) ~= "2" then return end
+    -- Final-killed players come back into the tab as spectators: they stay out of the game.
+    if game.eliminated[name] then return end
     if managed[name] then return end
     if isObfuscatedEntry(name) then return end
     local team = scoreboardTeamOf(name)
