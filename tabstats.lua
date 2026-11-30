@@ -119,7 +119,9 @@ notices.restore()
 local locationKnown = false
 local locationMode = nil
 local locationDuelsMode = nil
-local replay = { on = false, loggedGame = nil, loggedViewers = {} }
+-- gameColors: server -> name -> team colour code of the live games seen this session, so a
+-- replay of one of them (sidebar "Replay from <server>") knows teams Hypixel hides there.
+local replay = { on = false, loggedGame = nil, loggedViewers = {}, gameColors = {}, liveServer = nil, fromServer = nil }
 -- Real names announced by nicklookup:resolved (no dependency on that plugin needed),
 -- stats other plugins handed over with tabstats:playerData and head skins from
 -- tabstats:headSkin, kept until the next server switch.
@@ -1958,7 +1960,10 @@ local function overlayPlayers()
         local team = scoreboardTeamOf(name)
         -- A recorded player who is also watching has the viewer team, not theirs.
         if team and replay.on and starfish.text.plain(team.prefix or ""):find("[Viewer]", 1, true) then
-            return { name = "", prefix = "", suffix = "" }
+            -- The replay hides their team; a live game of it seen this session still has it.
+            local colors = replay.fromServer and replay.gameColors[replay.fromServer]
+            local color = colors and (colors[replay.lookupName(name)] or colors[name])
+            return { name = "", prefix = color and ("§" .. color) or "", suffix = "" }
         end
         if not team and managed[name] and statusText(name) then team = managed[name].lastTeam end
         return team
@@ -2523,6 +2528,11 @@ do
             if okPlayer and player then entry.snapshot = player end
             local team = scoreboardTeamOf(name)
             if team then entry.lastTeam = { name = team.name, prefix = team.prefix, suffix = team.suffix } end
+            local color = team and not replay.on and replay.liveServer and (team.prefix or ""):match(".*§([0-9a-fA-F])")
+            if color then
+                replay.gameColors[replay.liveServer] = replay.gameColors[replay.liveServer] or {}
+                replay.gameColors[replay.liveServer][name] = color
+            end
         end
     end
 
@@ -2857,6 +2867,7 @@ local function applyLocation(loc)
 
     trace("location " .. describe(loc) .. " -> " .. tostring(nextMode))
 
+    replay.liveServer = loc.serverType ~= "REPLAY" and loc.serverName or nil
     replay.on = loc.serverType == "REPLAY"
     if replay.on then
         nextMode = replay.mode()
@@ -2921,6 +2932,10 @@ end
 -- Replays report mode BASE, the real game is on the sidebar's Game: line.
 function replay.mode()
     if getConfig("tab.replays", true) ~= true then return nil end
+    for _, text in ipairs(sidebarTexts() or {}) do
+        local from = text:match("^Replay from%s+(%S+)")
+        if from then replay.fromServer = from end
+    end
     for _, text in ipairs(sidebarTexts() or {}) do
         local gameName = text:match("^Game:%s*(.-)%s*$")
         if gameName then
@@ -3033,6 +3048,7 @@ starfish.events.on("session:join", function()
     replay.on = false
     replay.loggedGame = nil
     replay.loggedViewers = {}
+    replay.fromServer = nil
     chatOpen = false
 end)
 
