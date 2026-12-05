@@ -121,7 +121,9 @@ local locationMode = nil
 local locationDuelsMode = nil
 -- gameColors: server -> name -> team colour code of the live games seen this session, so a
 -- replay of one of them (sidebar "Replay from <server>") knows teams Hypixel hides there.
-local replay = { on = false, loggedGame = nil, loggedViewers = {}, gameColors = {}, liveServer = nil, fromServer = nil }
+-- teamColors: name -> colour of the last non-viewer team a team packet put the name on (this server).
+local replay = { on = false, loggedGame = nil, loggedViewers = {}, gameColors = {}, liveServer = nil, fromServer = nil,
+                 teamColors = {}, loggedColors = {} }
 -- Real names announced by nicklookup:resolved (no dependency on that plugin needed),
 -- stats other plugins handed over with tabstats:playerData and head skins from
 -- tabstats:headSkin, kept until the next server switch.
@@ -1960,9 +1962,15 @@ local function overlayPlayers()
         local team = scoreboardTeamOf(name)
         -- A recorded player who is also watching has the viewer team, not theirs.
         if team and replay.on and starfish.text.plain(team.prefix or ""):find("[Viewer]", 1, true) then
-            -- The replay hides their team; a live game of it seen this session still has it.
+            -- Their name was moved to the viewer team. The team packet that put them on their own
+            -- team still says which it was; else a live game of this replay seen this session.
             local colors = replay.fromServer and replay.gameColors[replay.fromServer]
-            local color = colors and (colors[replay.lookupName(name)] or colors[name])
+            local color = replay.teamColors[name] or (colors and (colors[replay.lookupName(name)] or colors[name]))
+            if not replay.loggedColors[name] then
+                replay.loggedColors[name] = true
+                trace(name .. " is on the viewer team; own team colour: " .. (color and ("§" .. color .. color) or "unknown")
+                    .. (replay.teamColors[name] and " (team packet)" or color and " (live game)" or ""))
+            end
             return { name = "", prefix = color and ("§" .. color) or "", suffix = "" }
         end
         if not team and managed[name] and statusText(name) then team = managed[name].lastTeam end
@@ -3049,6 +3057,7 @@ starfish.events.on("session:join", function()
     replay.loggedGame = nil
     replay.loggedViewers = {}
     replay.fromServer = nil
+    replay.teamColors, replay.loggedColors = {}, {}
     chatOpen = false
 end)
 
@@ -3099,8 +3108,23 @@ starfish.events.on("tabstats:headSkin", function(event)
     pcall(starfish.overlay.invalidate)
 end)
 
-starfish.events.on("team:update", function()
+starfish.events.on("team:update", function(event)
     if tabActive then dirty = true end
+    if type(event) ~= "table" or (event.mode ~= "create" and event.mode ~= "addPlayers") then return end
+    local prefix = event.prefix
+    if prefix == nil then
+        local ok, team = pcall(starfish.scoreboard.team, event.teamName)
+        prefix = ok and team and team.prefix or ""
+    end
+    local players = type(event.players) == "table" and event.players or {}
+    if replay.on and #players > 0 then
+        trace("replay team " .. tostring(event.mode) .. " " .. tostring(event.teamName) .. " " .. describe(prefix)
+            .. ": " .. table.concat(players, ", "))
+    end
+    if starfish.text.plain(prefix):find("[Viewer]", 1, true) then return end
+    local color = prefix:match(".*§([0-9a-fA-F])")
+    if not color then return end
+    for _, name in ipairs(players) do replay.teamColors[name] = color:lower() end
 end)
 
 starfish.events.on("player:listUpdate", function(event)
