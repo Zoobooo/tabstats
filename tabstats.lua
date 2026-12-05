@@ -1738,9 +1738,8 @@ do
         return table.concat(rows)
     end
 
-    function skinUrlOf(player)
+    local function skinFromProperties(properties)
         local ok, url = pcall(function()
-            local properties = player and player.properties
             if not properties then return nil end
             local textures = properties.textures
             if not textures then
@@ -1754,13 +1753,58 @@ do
             local skin = decoded and decoded:match('"SKIN"%s*:%s*(%b{})')
             return skin and skin:match('"url"%s*:%s*"([^"]+)"')
         end)
-        if ok and url then return url end
+        return ok and url or nil
+    end
+
+    -- A tab entry can come without skin data until the player respawns. A real (v4) player's
+    -- profile has it: asked by UUID on Mowojang, Mojang when that fails, kept for the session.
+    local profileSkins = { urls = {}, pending = {}, failed = {},
+        APIS = { "https://mowojang.matdoes.dev/session/minecraft/profile/", "https://sessionserver.mojang.com/session/minecraft/profile/" } }
+
+    -- Returns the skin url, or nil and whether the profile is still being asked (or failed).
+    local function profileSkin(uuid)
+        local id = uuid:gsub("-", ""):lower()
+        if profileSkins.urls[id] ~= nil then return profileSkins.urls[id] or nil, false end
+        if profileSkins.pending[id] or profileSkins.failed[id] then return nil, true end
+        profileSkins.pending[id] = true
+        local function ask(index)
+            starfish.http.get(profileSkins.APIS[index] .. id, function(res)
+                local data = res and res.success and type(res.data) == "table" and res.data or nil
+                if data then
+                    profileSkins.urls[id] = skinFromProperties(data.properties) or false
+                    profileSkins.pending[id] = nil
+                    pcall(starfish.overlay.invalidate)
+                elseif profileSkins.APIS[index + 1] then
+                    ask(index + 1)
+                else
+                    profileSkins.pending[id] = nil
+                    profileSkins.failed[id] = true
+                    starfish.log.warn("Head skin: profile lookup for " .. uuid .. " failed ("
+                        .. tostring(res and (res.error or res.status)) .. ")")
+                end
+            end)
+        end
+        ask(1)
+        return nil, true
+    end
+
+    -- Returns the skin url for a row, or nil and whether one may still come (draw no "?" then).
+    function skinUrlOf(player, uuid)
+        local url = skinFromProperties(player and player.properties)
+        if url then return url, false end
+        local current = uuid and starfish.players.byUuid(uuid)
+        url = current and skinFromProperties(current.properties)
+        if url then return url, false end
+        if type(uuid) == "string" and uuid:sub(15, 15) == "4" and not replay.on then
+            local fromProfile, pending = profileSkin(uuid)
+            if fromProfile or pending then return fromProfile, pending end
+        end
         local name = player and player.name
         if name and not noSkinLogged[name] then
             noSkinLogged[name] = true
             trace("no skin for " .. name .. ", showing a ? head")
         end
-        return nil
+        return nil, false
     end
 
     -- A head that fails (download, no answer, decode, texture) is tried again, a few times.
@@ -2267,7 +2311,10 @@ local function drawOverlay()
                 -- A head skin from another plugin is used once it has loaded.
                 local handed = nickData.heads[replay.lookupName(entry.name)] or nickData.heads[entry.name]
                 local texture = handed and headTexture(handed)
-                if not texture then texture = headTexture(skinUrlOf(entry.player) or "?") end
+                if not texture then
+                    local url, pending = skinUrlOf(entry.player, entry.uuid)
+                    texture = headTexture(url or (not pending and "?") or nil)
+                end
                 if texture then
                     starfish.overlay.texture({ anchor = TOP_LEFT, x = originX + x * scale, y = originY + capTop * scale,
                         w = LAYOUT.head * scale, h = LAYOUT.head * scale, texture = texture })
