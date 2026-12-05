@@ -79,11 +79,11 @@ local layoutCache = nil
 local lastHeader = nil
 local warnedOverlap = false
 -- Chat warnings when stats or nick detection can't be trusted, once per cause per game.
--- The API key warnings are said once per Starfish session (and again after the key changes).
--- Starfish reloads plugins within a session (syncs, edits, Reload All), so the session's
--- warnings are kept in a hidden setting with the session's start time: Unix time minus the
--- monotonic clock, which is the same for every reload of one Starfish run.
-local notices = { shown = {}, SESSION = { badkey = true, nokey = true }, STORE = "notices.session", SAME_START_MS = 5000 }
+-- The API key and Stats Overlay warnings are said once per Starfish session (the key ones again
+-- after the key changes). Starfish reloads plugins within a session (syncs, edits, Reload All),
+-- so the session's warnings are kept in a hidden setting with the session's start time: Unix
+-- time minus the monotonic clock, which is the same for every reload of one Starfish run.
+local notices = { shown = {}, SESSION = { badkey = true, nokey = true, statsoverlay = true }, STORE = "notices.session", SAME_START_MS = 5000 }
 starfish.config.defaults({ [notices.STORE] = "" })
 
 function notices.sessionStart()
@@ -113,6 +113,18 @@ function notices.warn(cause, message)
     notices.shown[cause] = true
     if notices.SESSION[cause] then notices.remember() end
     starfish.chat.warning("Tab Stats: " .. message)
+end
+
+-- Hexze's Stats Overlay writes its own stat columns into the tab names. Its settings can't be
+-- read, so this only knows it is enabled (loaded), not whether its columns are on.
+function notices.checkStatsOverlay()
+    for _, name in ipairs(starfish.plugins.list() or {}) do
+        if name == "stats-overlay" then
+            notices.warn("statsoverlay", "the Stats Overlay plugin is enabled too. If its stat columns are on,"
+                .. " stats show twice in tab, so turn them off in its settings or disable it.")
+            return
+        end
+    end
 end
 
 notices.restore()
@@ -2898,6 +2910,7 @@ local function activate()
     game.startedAt = game.started and not replay.on and starfish.time.monotonic() or nil
     trace("Tab stats active: " .. MODES[active].label .. (replay.on and " replay" or "")
         .. (duelsKey and (" (" .. table.concat(duelsKey, ", ") .. ")") or ""))
+    notices.checkStatsOverlay()
     trackTabList()
     if not refreshTimer then
         refreshTimer = starfish.timers.interval(REFRESH_MS, refresh)
